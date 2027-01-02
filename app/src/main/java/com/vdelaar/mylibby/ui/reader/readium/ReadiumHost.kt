@@ -55,10 +55,13 @@ import com.vdelaar.mylibby.core.datastore.ReaderSettings
 import com.vdelaar.mylibby.core.datastore.ThemeColors
 import com.vdelaar.mylibby.ui.reader.SelectionAction
 import com.vdelaar.mylibby.ui.reader.readium.curl.PageTurner
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.readium.adapter.pdfium.navigator.PdfiumEngineProvider
 import org.readium.adapter.pdfium.navigator.PdfiumPreferences
 import org.readium.r2.navigator.DecorableNavigator
@@ -84,6 +87,7 @@ import org.readium.r2.navigator.preferences.TextAlign
 import org.readium.r2.navigator.preferences.Theme
 import org.readium.r2.shared.ExperimentalReadiumApi
 import org.readium.r2.shared.publication.Locator
+import org.readium.r2.shared.publication.html.cssSelector
 import org.readium.r2.shared.publication.services.search.search
 import org.readium.r2.shared.util.AbsoluteUrl
 
@@ -127,11 +131,12 @@ class ReadiumController(val book: ReadiumBook) {
     fun next() { turner?.turn(forward = true) ?: (navigator as? OverflowableNavigator)?.goForward(animated = false) }
     fun prev() { turner?.turn(forward = false) ?: (navigator as? OverflowableNavigator)?.goBackward(animated = false) }
 
-    fun goTo(target: String) {
+    /** [percent] (0..100) is where to go when [target] has no exact place in this book. */
+    fun goTo(target: String, percent: Float = 0f) {
         val nav = navigator ?: return
         turner?.overlay?.abort()
         scope?.launch {
-            book.locatorFor(target)?.let { nav.go(it, animated = false) }
+            book.locatorFor(target, percent)?.let { nav.go(it, animated = false) }
         }
     }
 
@@ -150,6 +155,20 @@ class ReadiumController(val book: ReadiumBook) {
     }
 
     fun currentLocator(): Locator? = navigator?.currentLocator?.value
+
+    /** The last answer of [withCfi], so that closing the book on the same page does not lose the element it was made with. */
+    private var converted: Pair<String, String>? = null
+
+    /** A position to store, with its EPUB CFI: that of the first element on the page while [position] is on screen. */
+    suspend fun withCfi(position: String): String {
+        converted?.let { (from, to) -> if (from == position) return to }
+        val selector = withContext(Dispatchers.Main.immediate) {
+            val nav = navigator?.takeIf { !book.isPdf && book.encode(it.currentLocator.value) == position }
+            // The page answers through JavaScript, which never comes back from a reader that is closing.
+            withTimeoutOrNull(500) { nav?.firstVisibleElementLocator()?.locations?.cssSelector }
+        }
+        return book.withCfi(position, selector).also { converted = position to it }
+    }
 
     /** Where the text on screen starts, to read aloud from. */
     suspend fun firstVisible(): Locator? = navigator?.let { it.firstVisibleElementLocator() ?: it.currentLocator.value }
